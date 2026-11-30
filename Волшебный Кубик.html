@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Волшебный Кубик</title>
+<style>
+:root{--bg:#1d1536;--fg:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#120d24;--fg:#fff}}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font-family:"Trebuchet MS",Verdana,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;overflow:hidden;touch-action:none}
+canvas{width:100%;max-width:900px;max-height:70vh;aspect-ratio:16/9;border-radius:14px;box-shadow:0 0 30px #a56bff88;background:#8fd}
+#touch{display:none;gap:10px;width:100%;max-width:900px;justify-content:space-between;padding:0 10px;box-sizing:border-box}
+#touch div{display:flex;gap:10px}
+#touch button{width:72px;height:60px;font-size:28px;border:0;border-radius:16px;background:#ffffff33;color:#fff}
+@media (pointer:coarse){#touch{display:flex}}
+small{opacity:.8}
+</style>
+</head>
+<body>
+<canvas id="c" width="800" height="450"></canvas>
+<div id="touch"><div><button data-k="ArrowLeft">◀</button><button data-k="ArrowRight">▶</button></div><button data-k="ArrowUp">⤒</button></div>
+<button id="mute" style="font-size:20px;border:0;border-radius:10px;padding:4px 12px;background:#ffffff33;color:#fff">🔊</button><small>Стрелки: ← → бег, ↑ прыжок (можно дважды). Собери все цветы и войди в портал!</small>
+<script>
+const cv=document.getElementById('c'),g=cv.getContext('2d'),W=800,H=450;
+const URLS={
+ hero:'https://i.postimg.cc/SKYRkrHc/Cute-Blue-Cube-Character-Poses-(1).png',
+ bg:'https://i.postimg.cc/3Jb3NGXc/Enchanted-Forest-Platformer-Valley.png',
+ l1:'https://i.postimg.cc/RZf2mJX5/grok-image-1941c8e4-c65c-45b6-8599-cb88b31c81fa.jpg',
+ l2:'https://i.postimg.cc/tJwmQ96r/grok-image-eeb0b9ac-7468-48be-af0b-d947bfdaaf28.jpg',
+ flower:'https://i.postimg.cc/0jMPdHn2/Glossy-Purple-Fantasy-Flower-removebg-preview.png'};
+const IMG={};
+for(const k in URLS){const i=new Image();i.onload=()=>IMG[k]=i;i.onerror=()=>{};i.src=URLS[k]}
+// Уровни: земля [x,w], платформы [x,y,w], цветы [x,y], враги [x,min,max], шипы [x]
+const LV=[
+ {name:'Уровень 1',len:2400,sky:['#8fe3ff','#d9ffd0'],bg:'l1',
+  ground:[[0,700],[820,680],[1620,780]],
+  plat:[[300,310,120],[560,250,100],[950,300,120],[1200,240,100],[1750,300,120],[2000,250,100]],
+  flower:[[350,270],[600,210],[1000,260],[1240,200],[2040,210]],
+  enemy:[[1000,900,1400],[1800,1700,2100]],spike:[]},
+ {name:'Уровень 2',len:3000,sky:['#ffb8e6','#ffe9a8'],bg:'l2',
+  ground:[[0,500],[640,400],[1180,350],[1650,300],[2100,900]],
+  plat:[[250,300,110],[520,240,90],[820,300,100],[1050,230,90],[1350,290,100],[1560,220,90],[1850,290,100],[2400,300,110]],
+  flower:[[290,260],[550,200],[860,260],[1090,190],[1590,180],[2440,260]],
+  enemy:[[700,650,1000],[1250,1200,1500],[2200,2120,2500]],spike:[400,1330,2300]},
+ {name:'Уровень 3',len:3400,sky:['#3a2a78','#b46bff'],bg:'bg',
+  ground:[[0,450],[580,300],[1020,300],[1450,260],[1860,300],[2300,260],[2700,700]],
+  plat:[[200,300,100],[470,250,80],[760,290,90],[1150,250,90],[1400,200,80],[1700,260,90],[2000,230,90],[2250,190,80],[2560,260,90]],
+  flower:[[230,260],[490,210],[790,250],[1170,210],[1430,160],[2020,190],[2280,150]],
+  enemy:[[650,600,850],[1100,1040,1300],[1950,1880,2120],[2900,2750,3200]],spike:[330,1260,2400,3050]}
+];
+const keys={};
+addEventListener('keydown',e=>{if(e.key.startsWith('Arrow'))e.preventDefault();keys[e.key]=true;if(state==='over'&&(e.key==='Enter'||e.key===' '||e.key==='ArrowUp'))restart();if(state==='win'&&e.key==='Enter')restart();});
+addEventListener('keyup',e=>keys[e.key]=false);
+document.querySelectorAll('#touch button').forEach(b=>{
+ const k=b.dataset.k;
+ const on=e=>{e.preventDefault();keys[k]=true;if(state!=='play')restart()},off=e=>{e.preventDefault();keys[k]=false};
+ b.addEventListener('touchstart',on,{passive:false});b.addEventListener('touchend',off);b.addEventListener('touchcancel',off);
+ b.addEventListener('mousedown',on);b.addEventListener('mouseup',off);
+});
+let state='play',lives=3,li=0,L,P,cam=0,flowers,enemies,got,total,inv=0,msg=0,t=0,score=0;
+function load(i){
+ li=i;L=LV[i];P={x:60,y:300,w:36,h:36,vx:0,vy:0,on:false,face:1,jumps:0,up:false};cam=0;inv=60;
+ flowers=L.flower.map(f=>({x:f[0],y:f[1],a:true}));
+ enemies=L.enemy.map(e=>({x:e[0],y:370,min:e[1],max:e[2],d:1,a:true}));
+ got=0;total=flowers.length;msg=120;
+}
+function restart(){lives=3;score=0;state='play';load(0)}
+function solids(){const s=L.ground.map(a=>({x:a[0],y:390,w:a[1],h:60}));L.plat.forEach(p=>s.push({x:p[0],y:p[1],w:p[2],h:16}));return s}
+function hit(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y}
+function die(){
+ lives--;if(lives<=0){state='over';return}
+ const keep=got;load(li);
+}
+function update(){
+ t++;if(state!=='play')return;
+ const sp=4.2;P.vx=0;
+ if(keys.ArrowLeft){P.vx=-sp;P.face=-1}
+ if(keys.ArrowRight){P.vx=sp;P.face=1}
+ if(!P.on&&P.jumps===0)P.jumps=1;
+ if(keys.ArrowUp&&!P.up&&(P.on||P.jumps<2)){P.vy=P.on?-13.5:-12;P.on=false;P.jumps++;sndJump()}
+ P.up=!!keys.ArrowUp;
+ P.vy+=0.65;if(P.vy>16)P.vy=16;
+ const S=solids();
+ P.x+=P.vx;
+ for(const s of S)if(hit(P,s)){if(P.vx>0)P.x=s.x-P.w;else if(P.vx<0)P.x=s.x+s.w}
+ if(P.x<0)P.x=0;
+ P.y+=P.vy;P.on=false;
+ for(const s of S)if(hit(P,s)){
+  if(P.vy>0){P.y=s.y-P.h;P.on=true;P.jumps=0}
+  else if(s.h>20||P.vy<0){if(s.h>20){P.y=s.y+s.h}else{continue}}
+  P.vy=0}
+ // односторонние платформы: прыжок снизу проходит насквозь
+ if(P.y>H+60){die();return}
+ if(inv>0)inv--;
+ for(const f of flowers)if(f.a&&hit(P,{x:f.x-16,y:f.y-16,w:32,h:32})){f.a=false;got++;score+=10}
+ for(const e of enemies){
+  if(!e.a)continue;
+  e.x+=e.d*1.3;if(e.x<e.min||e.x>e.max)e.d*=-1;
+  const eb={x:e.x,y:e.y,w:34,h:30};
+  if(hit(P,eb)){
+   if(P.vy>1&&P.y+P.h-eb.y<20){e.a=false;P.vy=-9;score+=5}
+   else if(inv<=0){die();return}
+  }}
+ if(inv<=0)for(const x of L.spike)if(hit(P,{x:x+4,y:372,w:28,h:18})){die();return}
+ // портал
+ const px=L.len-120;
+ if(hit(P,{x:px,y:300,w:60,h:90})){
+  if(got>=total){score+=50;if(li<2)load(li+1);else state='win'}
+  else msg=90;
+ }
+ cam=Math.max(0,Math.min(L.len-W,P.x-W/2+20));
+}
+function drawBG(){
+ const gr=g.createLinearGradient(0,0,0,H);gr.addColorStop(0,L.sky[0]);gr.addColorStop(1,L.sky[1]);
+ g.fillStyle=gr;g.fillRect(0,0,W,H);
+ const im=IMG[L.bg]||IMG.bg;
+ if(im){const sc=H/im.height,w=im.width*sc,off=(cam*0.3)%w;for(let x=-off;x<W;x+=w)g.drawImage(im,x,0,w,H)}
+ else{ // нарисованные холмы
+  for(let k=0;k<3;k++){g.fillStyle=['#ffffff40','#7be29a66','#4fc27a88'][k];
+   for(let i=-1;i<8;i++){const x=i*180-(cam*(0.15+k*0.12))%180,r=70+k*25;g.beginPath();g.arc(x+90,H-60+k*20,r,Math.PI,0);g.fill()}}}
+}
+function drawWorld(){
+ g.save();g.translate(-cam,0);
+ L.ground.forEach(a=>{g.fillStyle='#6b4a2b';g.fillRect(a[0],390,a[1],60);g.fillStyle='#5fd16b';g.fillRect(a[0],390,a[1],12);
+  g.fillStyle='#8cf08e';for(let x=a[0];x<a[0]+a[1];x+=24)g.fillRect(x,390,12,5)});
+ L.plat.forEach(p=>{g.fillStyle='#8a5cd6';rr(p[0],p[1],p[2],16,8);g.fillStyle='#c79bff';g.fillRect(p[0]+4,p[1],p[2]-8,5)});
+ L.spike.forEach(x=>{g.fillStyle='#ff5d8f';for(let i=0;i<2;i++){g.beginPath();g.moveTo(x+i*16,390);g.lineTo(x+8+i*16,372);g.lineTo(x+16+i*16,390);g.fill()}});
+ // цветы
+ flowers.forEach(f=>{if(!f.a)return;const y=f.y+Math.sin(t/15+f.x)*4;
+  if(IMG.flower)g.drawImage(IMG.flower,f.x-18,y-18,36,36);else flower(f.x,y)});
+ // враги
+ enemies.forEach(e=>{if(!e.a)return;g.fillStyle='#ff8a3d';g.beginPath();g.ellipse(e.x+17,e.y+18,18,14,0,0,7);g.fill();
+  g.fillStyle='#fff';g.fillRect(e.x+8,e.y+8,7,8);g.fillRect(e.x+21,e.y+8,7,8);g.fillStyle='#222';g.fillRect(e.x+11+e.d*2,e.y+11,3,5);g.fillRect(e.x+24+e.d*2,e.y+11,3,5)});
+ // портал
+ const px=L.len-120,open=got>=total;
+ g.save();g.translate(px+30,345);
+ for(let i=0;i<4;i++){g.strokeStyle=open?`hsl(${(t*4+i*40)%360},90%,65%)`:'#777';g.lineWidth=5;g.beginPath();g.ellipse(0,0,26-i*5,46-i*8,0,0,7);g.stroke()}
+ g.fillStyle=open?'#d9b3ff88':'#44444488';g.beginPath();g.ellipse(0,0,20,40,0,0,7);g.fill();g.restore();
+ // игрок
+ if(!(inv>0&&Math.floor(t/5)%2)){
+  g.save();g.translate(P.x+P.w/2,P.y+P.h/2);g.scale(P.face,1);
+  if(IMG.hero){g.drawImage(IMG.hero,-20,-20,40,40)}else cube();
+  g.restore()}
+ g.restore();
+}
+function cube(){
+ g.fillStyle='#3fa9ff';rr(-18,-18,36,36,9);g.fillStyle='#8fd3ff';rr(-14,-16,28,10,6);
+ g.fillStyle='#fff';g.fillRect(-2,-6,8,10);g.fillRect(8,-6,8,10);g.fillStyle='#123';g.fillRect(1,-3,4,6);g.fillRect(11,-3,4,6);
+ g.fillStyle='#ff8fb8';g.fillRect(2,9,10,3);
+}
+function flower(x,y){
+ g.fillStyle='#a24dff';for(let i=0;i<6;i++){const a=i*Math.PI/3;g.beginPath();g.arc(x+Math.cos(a)*9,y+Math.sin(a)*9,7,0,7);g.fill()}
+ g.fillStyle='#ffe35a';g.beginPath();g.arc(x,y,6,0,7);g.fill();
+}
+function rr(x,y,w,h,r){g.beginPath();g.roundRect(x,y,w,h,r);g.fill()}
+function hud(){
+ g.fillStyle='#00000066';rr(8,8,330,34,10);
+ g.fillStyle='#fff';g.font='bold 18px Trebuchet MS,Verdana,sans-serif';g.textAlign='left';
+ g.fillText(L.name+'   ❤'.repeat(1)+' '+'♥'.repeat(lives)+'   ✿ '+got+'/'+total+'   ★ '+score,18,31);
+ if(msg>0&&state==='play'){msg--;g.textAlign='center';g.fillStyle='#fff';g.font='bold 20px Trebuchet MS,Verdana,sans-serif';
+  g.fillText(got<total?'Собери все цветы, чтобы открыть портал!':'',W/2,80)}
+}
+function overlay(title,sub){
+ g.fillStyle='#000a';g.fillRect(0,0,W,H);g.textAlign='center';g.fillStyle='#fff';
+ g.font='bold 44px Trebuchet MS,Verdana,sans-serif';g.fillText(title,W/2,200);
+ g.font='20px Trebuchet MS,Verdana,sans-serif';g.fillText(sub,W/2,245);
+}
+function loop(){
+ update();drawBG();drawWorld();hud();
+ if(state==='over')overlay('Игра окончена','Все жизни потеряны. Нажми Enter или ↑, чтобы начать заново');
+ if(state==='win')overlay('Победа! ★ '+score,'Ты прошёл все уровни. Нажми Enter, чтобы сыграть снова');
+ requestAnimationFrame(loop);
+}
+// ===== Звук =====
+const mus=new Audio('https://fatal-salmon-zond8unj.edgeone.dev/');mus.loop=true;mus.volume=.4;mus.preload='auto';
+const jmp=new Audio('https://psychiatric-plum-pfu4nx55.edgeone.dev/');jmp.volume=.7;jmp.preload='auto';
+let musOK=false,jmpOK=false,muted=false,started=false,ac=null,melT=null,mi=0;
+mus.addEventListener('canplaythrough',()=>{musOK=true;if(started&&!muted){stopMel();mus.play().catch(()=>{})}});
+jmp.addEventListener('canplaythrough',()=>jmpOK=true);
+function tone(f,d,type,vol,slide){
+ if(!ac)return;const o=ac.createOscillator(),v=ac.createGain(),n=ac.currentTime;
+ o.type=type;o.frequency.setValueAtTime(f,n);if(slide)o.frequency.exponentialRampToValueAtTime(slide,n+d);
+ v.gain.setValueAtTime(vol,n);v.gain.exponentialRampToValueAtTime(0.001,n+d);
+ o.connect(v);v.connect(ac.destination);o.start(n);o.stop(n+d);
+}
+function sndJump(){
+ if(muted)return;
+ if(jmpOK){const a=jmp.cloneNode();a.volume=.7;a.play().catch(()=>{})}
+ else tone(320,.18,'square',.08,720);
+}
+const MEL=[523,659,784,659,587,698,880,698,523,659,784,1047,988,784,659,587];
+function stopMel(){if(melT){clearInterval(melT);melT=null}}
+function playMusic(){
+ if(muted)return;
+ if(musOK){mus.play().catch(()=>{});return}
+ if(!melT&&ac)melT=setInterval(()=>{const f=MEL[mi++%MEL.length];tone(f,.4,'triangle',.05);if(mi%2===0)tone(f/2,.5,'sine',.04)},280);
+}
+function startAudio(){
+ if(started)return;started=true;
+ try{ac=new (window.AudioContext||window.webkitAudioContext)()}catch(e){}
+ playMusic();
+}
+function setMuted(v){
+ muted=v;document.getElementById('mute').textContent=v?'🔇':'🔊';
+ if(v){mus.pause();stopMel()}else if(started)playMusic();
+}
+['keydown','touchstart','mousedown'].forEach(ev=>addEventListener(ev,startAudio,{passive:true}));
+addEventListener('keydown',e=>{if(e.key==='m'||e.key==='M')setMuted(!muted)});
+document.getElementById('mute').addEventListener('click',()=>setMuted(!muted));
+restart();loop();
+</script>
+</body>
+</html>
